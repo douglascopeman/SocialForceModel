@@ -157,6 +157,105 @@ playback advances one window every 300 ms, including any final partial window.
 Only files listed in `windows.csv` are read, so stale windows do not enter the
 sequence or its colour-scale calculation.
 
+## Bulk fluctuation fields
+
+```bash
+python3 scripts/fluctuation_fields.py results/macroscopic-smoke --start-time-s 2
+```
+
+This analysis is intended for the unidirectional case with both axes periodic.
+Choose `--start-time-s` to select the baseline interval after any initial
+transient. The default is zero. The script uses every saved window starting at
+or after that time, including a final partial window if present. It calculates
+one constant baseline per field component and subtracts it from each selected
+window.
+
+Density uses the agent count from `summary.txt` divided by the domain area. The
+velocity components, polarisation vector components, and scalar polarisation
+each use a mean weighted by cell area and window duration over supported cells
+with finite values. Empty cells keep undefined velocity and polarisation. Their
+density residual is minus the mean density.
+
+The residual CSVs in `fluctuations/fields/` keep the original field column names,
+grid, and support columns. Their `metadata.json` marks the values as fluctuations
+and records the reference means and selected time interval. Open
+`fluctuations/field_images/index.html` for the viewer. Colours show signed
+density, streamwise velocity, and scalar polarisation differences. Arrows show
+the two-component vector differences for velocity and polarisation. The viewer
+uses symmetric colour scales centred at zero and fixed across windows.
+
+To render a subset or export PNGs, pass the derived directory to the viewer,
+for example `python3 scripts/visualise_fields.py results/macroscopic-smoke/fluctuations --png`.
+
+## Space and time correlations
+
+```bash
+python3 scripts/correlate_fields.py results/macroscopic-smoke
+python3 scripts/correlate_fields.py results/macroscopic-smoke --fields density velocity
+python3 scripts/correlate_fields.py results/macroscopic-smoke --fields all
+```
+
+The script requires NumPy and saved fluctuation fields. It accepts the run
+directory or its `fluctuations/` directory. The default computes density
+autocorrelation. Field groups expand to all their saved components. You can
+also select individual columns, such as `--fields rho_per_m2 u_x_m_per_s`.
+Use `all` to include every saved component.
+
+The estimator averages `a(t,y,x) * b(t+lag_time,y+lag_y,x+lag_x)` over
+valid pairs for each ordered component pair and lag. It uses the saved
+residuals and returns the mean product in the product of the component units.
+Density is defined in empty cells. Velocity and polarisation pairs require a
+supported, finite value at each endpoint. A lag with zero valid pairs gives
+`nan`.
+
+Both spatial axes must be periodic. Choose a coarse grid spacing that tiles
+the domain with uniformly sized cells. Spatial lag axes contain one centred
+range of distinct periodic shifts each. The half-box shift on an even grid is
+represented by the negative value. Time lags span both signs over consecutive
+full windows, with a final partial window excluded. Spatial pairs wrap and
+temporal pairs end at the run boundaries.
+
+Each selection writes a compressed `fluctuations/correlations_<fields>.npz`.
+Use `--output PATH.npz` to name it directly. The archive uses these keys.
+
+| Key | Contents |
+| --- | --- |
+| `covariance` | Mean product, indexed by `[a, b, time_lag, y_lag, x_lag]` |
+| `pair_count` | Valid pair counts with the same axes |
+| `components`, `component_units` | Names and units for both component axes |
+| `lag_time_s`, `lag_y_m`, `lag_x_m` | Lag coordinates |
+| `axis_order`, `metadata_json` | Axis labels, input metadata, and window range |
+
+```python
+import numpy as np
+
+with np.load("results/macroscopic-smoke/fluctuations/correlations_density.npz") as data:
+    iy = np.flatnonzero(data["lag_y_m"] == 0)[0]
+    ix = np.flatnonzero(data["lag_x_m"] == 0)[0]
+    temporal_density = data["covariance"][0, 0, :, iy, ix]
+```
+
+The full tensor grows with the square of the number of selected components and
+linearly with the product of the three lag dimensions. During computation,
+uncompressed covariance and pair count arrays occupy temporary disk space
+beside the archive. NumPy loads an entire array when requested from the archive.
+
+### Viewing the spatial correlations
+
+```bash
+python3 scripts/visualise_correlations.py results/macroscopic-smoke/fluctuations/correlations_all.npz
+```
+
+The HTML file opens directly from disk in a modern browser. Select the ordered
+pair of components and the time lag. At each lag the map shows the covariance
+across both spatial axes. The streamwise cut holds `Δy = 0` and the transverse
+cut holds `Δx = 0`. Hover over a cell to see the signed separations, covariance,
+and valid pair count. The colour and line plot scales stay fixed across time
+for each component pair.
+
+The viewer embeds the selected lags from the archive. Use `--min-lag-s` and
+`--max-lag-s` to restrict the export, or `--output PATH.html` to change its name.
+
 ## Extending the field set
 
 `CoarseGrainingConfig` contains the selected `MacroscopicField` values.

@@ -20,6 +20,13 @@ FIELD_COLUMNS = {
 TITLES = {"density": "Density", "velocity": "Mean velocity", "polarisation": "Polarisation"}
 UNITS = {"density": "agents/m²", "velocity": "speed (m/s)", "polarisation": "alignment (0–1)"}
 PALETTE = [(68, 1, 84), (59, 82, 139), (33, 145, 140), (94, 201, 98), (253, 231, 37)]
+SIGNED_PALETTE = [(43, 80, 153), (112, 163, 205), (249, 249, 249), (221, 130, 106), (151, 36, 47)]
+FLUCTUATION_TITLES = {
+    "density": "Density fluctuation",
+    "velocity": "Velocity fluctuation",
+    "polarisation": "Polarisation fluctuation",
+}
+FLUCTUATION_UNITS = {"density": "Δρ (agents/m²)", "velocity": "Δuₓ (m/s)", "polarisation": "ΔP"}
 
 
 @dataclass
@@ -29,13 +36,17 @@ class Window:
     end: float
 
 
-def colour(value, maximum):
+def colour(value, maximum, signed=False):
     if not math.isfinite(value):
         return "#e2e8f0"
-    position = min(1.0, max(0.0, value / maximum)) * (len(PALETTE) - 1)
-    index = min(int(position), len(PALETTE) - 2)
+    palette = SIGNED_PALETTE if signed else PALETTE
+    fraction = value / maximum
+    if signed:
+        fraction = (1.0 + fraction) / 2.0
+    position = min(1.0, max(0.0, fraction)) * (len(palette) - 1)
+    index = min(int(position), len(palette) - 2)
     fraction = position - index
-    rgb = [round(a + fraction * (b - a)) for a, b in zip(PALETTE[index], PALETTE[index + 1])]
+    rgb = [round(a + fraction * (b - a)) for a, b in zip(palette[index], palette[index + 1])]
     return "#" + "".join(f"{component:02x}" for component in rgb)
 
 
@@ -69,14 +80,20 @@ def read_window(path, fields):
     return rows
 
 
-def scalar(row, field):
+def scalar(row, field, fluctuations=False):
     if field == "density":
         return row["rho_per_m2"]
     if row["sample_count"] == 0:
         return math.nan
     if field == "velocity":
-        return math.hypot(row["u_x_m_per_s"], row["u_y_m_per_s"])
+        return row["u_x_m_per_s"] if fluctuations else math.hypot(*vector(row, field))
     return row["polarisation"]
+
+
+def vector(row, field):
+    if field == "velocity":
+        return row["u_x_m_per_s"], row["u_y_m_per_s"]
+    return row["polarisation_x"], row["polarisation_y"]
 
 
 def load_run(run_directory):
@@ -104,19 +121,30 @@ def load_run(run_directory):
     return metadata, windows
 
 
-def scales(windows, fields):
+def plot_scales(windows, fields, fluctuations=False):
     """Scan selected windows, keeping memory bounded by one window."""
-    maxima = {field: 1.0 if field == "polarisation" else 0.0 for field in fields}
+    maxima = {field: 1.0 if field == "polarisation" and not fluctuations else 0.0 for field in fields}
+    arrow_maxima = {field: 0.0 for field in fields if field != "density"}
     for window in windows:
         for row in read_window(window.path, fields):
             for field in fields:
-                value = scalar(row, field)
+                value = scalar(row, field, fluctuations)
                 if math.isfinite(value):
-                    maxima[field] = max(maxima[field], value)
-    return {field: maximum if maximum > 0.0 else 1.0 for field, maximum in maxima.items()}
+                    maxima[field] = max(maxima[field], abs(value) if fluctuations else value)
+                if fluctuations and field in arrow_maxima and row["sample_count"]:
+                    length = math.hypot(*vector(row, field))
+                    if math.isfinite(length):
+                        arrow_maxima[field] = max(arrow_maxima[field], length)
+    maxima = {field: limit or 1.0 for field, limit in maxima.items()}
+    arrow_maxima = {field: (limit or 1.0) if fluctuations else maxima[field]
+                    for field, limit in arrow_maxima.items()}
+    return maxima, arrow_maxima
 
 
-def render_svg(rows, window, metadata, fields, maxima, run_name, arrow_stride):
+def render_svg(rows, window, metadata, fields, maxima, run_name, arrow_stride, arrow_maxima=None):
+    fluctuations = metadata.get("field_values") == "fluctuations"
+    if arrow_maxima is None:
+        arrow_maxima = maxima
     xmin, xmax, ymin, ymax = metadata["domain_m"]
     scale = min(390 / (xmax - xmin), 340 / (ymax - ymin))
     plot_width, plot_height = (xmax - xmin) * scale, (ymax - ymin) * scale
@@ -131,28 +159,31 @@ def render_svg(rows, window, metadata, fields, maxima, run_name, arrow_stride):
              '<g font-family="sans-serif" fill="#0f172a">',
              f'<text x="24" y="28" font-size="19">{escape(run_name)} · '
              f'{window.start:g}–{window.end:g} s</text>',
-             f'<text x="24" y="51" font-size="12">Window averages · Gaussian h = '
-             f'{metadata["kernel_width_m"]:g} m · gray = undefined · colour scales fixed across selected windows</text>']
+             ('<text x="24" y="51" font-size="12">Window averages minus pooled mean · gray = undefined</text>'
+              if fluctuations else
+              f'<text x="24" y="51" font-size="12">Window averages · Gaussian h = '
+              f'{metadata["kernel_width_m"]:g} m · gray = undefined · colour scales fixed across selected windows</text>')]
     for panel, field in enumerate(fields):
         left = panel * panel_width + 65
         maximum = maxima[field]
-        parts.append(f'<text x="{left}" y="85" font-size="17">{TITLES[field]}</text>')
+        title = FLUCTUATION_TITLES[field] if fluctuations else TITLES[field]
+        parts.append(f'<text x="{left}" y="85" font-size="17">{title}</text>')
         for row in rows:
             x = left + (row["x_m"] - row["cell_width_m"] / 2 - xmin) * scale
             y = top + (ymax - row["y_m"] - row["cell_height_m"] / 2) * scale
+            fill = colour(scalar(row, field, fluctuations), maximum, fluctuations)
             parts.append(f'<rect x="{x:.4f}" y="{y:.4f}" width="{row["cell_width_m"] * scale:.4f}" '
                          f'height="{row["cell_height_m"] * scale:.4f}" shape-rendering="crispEdges" '
-                         f'fill="{colour(scalar(row, field), maximum)}"/>')
+                         f'fill="{fill}"/>')
         if field != "density":
             for row in rows:
                 if row["ix"] % arrow_stride or row["iy"] % arrow_stride or not row["sample_count"]:
                     continue
-                vx, vy = ((row["u_x_m_per_s"], row["u_y_m_per_s"]) if field == "velocity" else
-                          (row["polarisation_x"], row["polarisation_y"]))
+                vx, vy = vector(row, field)
                 if not all(math.isfinite(value) for value in (vx, vy)) or math.hypot(vx, vy) <= 1e-12:
                     continue
                 # Maximum vector length is 75% of a cell, avoiding arrows across joins.
-                factor = 0.75 * min(row["cell_width_m"], row["cell_height_m"]) * scale / maximum
+                factor = 0.75 * min(row["cell_width_m"], row["cell_height_m"]) * scale / arrow_maxima[field]
                 cx, cy = left + (row["x_m"] - xmin) * scale, top + (ymax - row["y_m"]) * scale
                 dx, dy = vx * factor, -vy * factor
                 parts.append(f'<line x1="{cx - dx / 2:.4f}" y1="{cy - dy / 2:.4f}" '
@@ -177,18 +208,28 @@ def render_svg(rows, window, metadata, fields, maxima, run_name, arrow_stride):
         parts.append(f'<text x="{left - 43}" y="{top + plot_height / 2}" '
                      'text-anchor="middle" font-size="12">y (m)</text>')
         legend_y = top + plot_height + 52
+        minimum = -maximum if fluctuations else 0.0
+        units = FLUCTUATION_UNITS[field] if fluctuations else UNITS[field]
         for i in range(100):
+            value = minimum + (maximum - minimum) * i / 99
             parts.append(f'<rect x="{left + i * plot_width / 100:.3f}" y="{legend_y}" '
                          f'width="{plot_width / 100 + 0.01:.3f}" height="11" '
-                         f'shape-rendering="crispEdges" fill="{colour(maximum * i / 99, maximum)}"/>')
-        parts.append(f'<text x="{left}" y="{legend_y + 27}" font-size="11">0</text>')
+                         f'shape-rendering="crispEdges" fill="{colour(value, maximum, fluctuations)}"/>')
+        parts.append(f'<text x="{left}" y="{legend_y + 27}" font-size="11">{minimum:.3g}</text>')
         parts.append(f'<text x="{left + plot_width}" y="{legend_y + 27}" text-anchor="end" '
                      f'font-size="11">{maximum:.3g}</text>')
-        parts.append(f'<text x="{left + plot_width / 2}" y="{legend_y + 27}" text-anchor="middle" '
-                     f'font-size="11">{UNITS[field]}</text>')
+        if fluctuations:
+            parts.append(f'<text x="{left + plot_width / 2}" y="{legend_y + 27}" '
+                         'text-anchor="middle" font-size="11">0</text>')
+        parts.append(f'<text x="{left + plot_width / 2}" y="{legend_y + (43 if fluctuations else 27)}" '
+                     f'text-anchor="middle" font-size="11">{units}</text>')
         if field != "density":
-            parts.append(f'<text x="{left}" y="{legend_y + 49}" font-size="11">'
-                         f'Arrows: {"mean velocity" if field == "velocity" else "mean unit-velocity vector"}</text>')
+            if fluctuations:
+                arrow_label = "velocity residual Δu" if field == "velocity" else "polarisation vector residual Δp"
+            else:
+                arrow_label = "mean velocity" if field == "velocity" else "mean unit-velocity vector"
+            parts.append(f'<text x="{left}" y="{legend_y + (62 if fluctuations else 49)}" font-size="11">'
+                         f'Arrows: {arrow_label}</text>')
     parts.append('</g></svg>\n')
     return "\n".join(parts)
 
@@ -207,7 +248,7 @@ button{padding:8px 14px;cursor:pointer}input{flex:1;min-width:180px}img{width:10
 <nav><button id="previous">Previous</button><button id="play">Play</button><button id="next">Next</button>
 <input id="time" aria-label="Time window" type="range" min="0" max="MAX_FRAME" value="0"><output id="label"></output></nav>
 <img id="frame" alt="Macroscopic field maps"><p>Equal spatial scale on both axes. Dashed edges mark periodic joins.
-Colours and arrow scales are fixed across these frames. Playback advances one window every 300 ms.</p></main>
+Colours and arrow scales are fixed across these frames. Playback advances one window every 100 ms.</p></main>
 <script>
 const frames = FRAME_DATA;
 const slider = document.getElementById('time');
@@ -216,13 +257,13 @@ function show(index) {
   slider.value = (index + frames.length) % frames.length;
   const frame = frames[Number(slider.value)];
   document.getElementById('frame').src = frame.file;
-  document.getElementById('label').textContent = `${Number(slider.value)+1}/${frames.length} · ${frame.start}–${frame.end} s`;
+  document.getElementById('label').textContent = `${Number(slider.value)+1}/${frames.length}`;
 }
 document.getElementById('previous').onclick = () => show(Number(slider.value)-1);
 document.getElementById('next').onclick = () => show(Number(slider.value)+1);
 slider.oninput = () => show(Number(slider.value));
 document.getElementById('play').onclick = () => {
-  if (timer) {clearInterval(timer); timer = null;} else {timer = setInterval(() => show(Number(slider.value)+1), 300);}
+  if (timer) {clearInterval(timer); timer = null;} else {timer = setInterval(() => show(Number(slider.value)+1), 100);}
   document.getElementById('play').textContent = timer ? 'Pause' : 'Play';
 };
 document.addEventListener('keydown', event => {
@@ -252,18 +293,22 @@ def visualise(run_directory, output_directory=None, fields=None, every=1, arrow_
         if field not in FIELD_COLUMNS or field not in metadata["fields"]:
             raise ValueError(f"field {field!r} is unavailable in this run")
     windows = windows[::every]
-    maxima = scales(windows, fields)
+    fluctuations = metadata.get("field_values") == "fluctuations"
+    maxima, arrow_maxima = plot_scales(windows, fields, fluctuations)
+    run_name = metadata.get("source_run", run_directory.name)
+    if fluctuations:
+        run_name += " · fluctuations"
     output = Path(output_directory) if output_directory is not None else run_directory / "field_images"
     output.mkdir(parents=True, exist_ok=True)
     frames = []
     for index, window in enumerate(windows):
         rows = read_window(window.path, fields)
         path = output / f"frame_{index:06d}.svg"
-        path.write_text(render_svg(rows, window, metadata, fields, maxima, run_directory.name, arrow_stride))
+        path.write_text(render_svg(rows, window, metadata, fields, maxima, run_name, arrow_stride, arrow_maxima))
         if png:
             subprocess.run(["rsvg-convert", str(path), "-o", str(path.with_suffix(".png"))], check=True)
         frames.append({"file": path.name, "start": window.start, "end": window.end})
-    write_viewer(output, frames, run_directory.name)
+    write_viewer(output, frames, run_name)
     return output / "index.html", len(frames)
 
 

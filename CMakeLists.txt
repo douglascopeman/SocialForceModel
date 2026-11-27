@@ -52,6 +52,10 @@ if(SFM_BUILD_TESTS)
     if(Python3_Interpreter_FOUND)
         add_test(NAME field_visualisation COMMAND ${Python3_EXECUTABLE}
             ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_field_visualisation.py)
+        add_test(NAME fluctuation_fields COMMAND ${Python3_EXECUTABLE}
+            ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_fluctuation_fields.py)
+        add_test(NAME field_correlations COMMAND ${Python3_EXECUTABLE}
+            ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_field_correlations.py)
         add_test(NAME field_output COMMAND ${Python3_EXECUTABLE}
             ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_field_output.py $<TARGET_FILE:sfm_sim>)
         add_test(NAME lane_analysis COMMAND ${Python3_EXECUTABLE}

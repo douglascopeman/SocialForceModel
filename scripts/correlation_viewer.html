@@ -1,0 +1,396 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Spatial correlations</title>
+<style>
+  :root {
+    color-scheme: light;
+    font: 15px Inter, system-ui, sans-serif;
+    color: #172337;
+    background: #f1f5f9;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; }
+  main { max-width: 1440px; margin: auto; padding: 28px clamp(12px, 3vw, 36px); }
+  header { margin-bottom: 20px; }
+  h1 { font-size: clamp(24px, 4vw, 34px); margin: 0 0 4px; }
+  h2 { font-size: 16px; margin: 0 0 8px; }
+  p { margin: 0; }
+  .secondary { color: #475569; font-size: 13px; }
+  .panel { background: white; border: 1px solid #cbd5e1; border-radius: 10px; padding: 15px; min-width: 0; }
+  .controls, .time-controls, .fields { display: flex; align-items: end; gap: 12px; flex-wrap: wrap; }
+  .controls { justify-content: space-between; margin-bottom: 16px; }
+  .fields, .time-controls { flex: 1 1 auto; }
+  .time-controls { align-items: center; }
+  .fields label { display: grid; gap: 4px; font-size: 13px; }
+  button, select {
+    font: inherit; color: inherit; background: #f8fafc; border: 1px solid #94a3b8;
+    border-radius: 6px; padding: 7px 10px;
+  }
+  button:enabled, select { cursor: pointer; }
+  button:disabled { opacity: 0.45; }
+  button:focus-visible, select:focus-visible, input:focus-visible { outline: 2px solid #24548f; outline-offset: 2px; }
+  #lag { flex: 1 1 140px; min-width: 110px; accent-color: #24548f; }
+  #lag-label { min-width: 85px; text-align: right; font-variant-numeric: tabular-nums; }
+  #status { margin: 0 0 12px; }
+  #status:empty { display: none; }
+  .plots { display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); gap: 16px; }
+  .cuts { display: grid; gap: 16px; }
+  canvas { width: 100%; display: block; }
+  #map { height: 372px; }
+  .cut { height: 180px; }
+  .scale { max-width: 485px; margin: auto; }
+  #gradient { height: 12px; border: 1px solid #cbd5e1; }
+  .ticks { display: flex; justify-content: space-between; font-variant-numeric: tabular-nums; }
+  #scale-label { text-align: center; }
+  #probe { margin-top: 10px; min-height: 1.4em; font-variant-numeric: tabular-nums; }
+  .swatch { display: inline-block; vertical-align: middle; width: 11px; height: 11px; background: #cbd5e1; border: 1px solid #94a3b8; }
+  @media (max-width: 860px) {
+    .plots { grid-template-columns: 1fr; }
+    #map { height: 320px; }
+    .time-controls { flex-basis: 100%; }
+  }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>Spatial correlations</h1>
+    <p class="secondary" id="source"></p>
+  </header>
+  <div class="controls panel">
+    <div class="fields">
+      <label>Field A <select id="first"></select></label>
+      <label>Field B (shifted) <select id="second"></select></label>
+    </div>
+    <div class="time-controls">
+      <button id="previous" type="button">Previous</button>
+      <button id="play" type="button">Play</button>
+      <button id="next" type="button">Next</button>
+      <input id="lag" type="range" min="0" step="1" aria-label="Time lag">
+      <output id="lag-label" for="lag"></output>
+    </div>
+  </div>
+  <p id="status" class="secondary" role="status"></p>
+  <div class="plots">
+    <section class="panel" aria-labelledby="map-heading">
+      <h2 id="map-heading">Spatial correlation map</h2>
+      <canvas id="map" aria-label="Covariance by streamwise and transverse separation"></canvas>
+      <div class="scale">
+        <div id="gradient"></div>
+        <div class="ticks secondary"><span id="minimum"></span><span>0</span><span id="maximum"></span></div>
+        <p id="scale-label" class="secondary"></p>
+      </div>
+      <p id="probe"></p>
+      <p class="secondary"><span class="swatch"></span> Undefined · Scales fixed across displayed lags for this pair</p>
+    </section>
+    <div class="cuts">
+      <section class="panel">
+        <h2>Streamwise cut · Δy = 0</h2>
+        <canvas id="x-cut" class="cut" aria-label="Covariance by streamwise separation at zero transverse separation"></canvas>
+      </section>
+      <section class="panel">
+        <h2>Transverse cut · Δx = 0</h2>
+        <canvas id="y-cut" class="cut" aria-label="Covariance by transverse separation at zero streamwise separation"></canvas>
+      </section>
+    </div>
+  </div>
+</main>
+<script type="application/json" id="viewer-config"><!-- VIEWER_CONFIG --></script>
+<!-- PAIR_DATA -->
+<script>
+"use strict";
+
+const element = id => document.getElementById(id);
+const config = JSON.parse(element("viewer-config").textContent);
+const {components, units, time, x, y, dx, dy, palette} = config;
+const labels = {
+  rho_per_m2: "δρ · Density",
+  u_x_m_per_s: "δuₓ · Streamwise velocity",
+  u_y_m_per_s: "δuᵧ · Transverse velocity",
+  polarisation: "δP · Polarisation magnitude",
+  polarisation_x: "δpₓ · Streamwise polarisation",
+  polarisation_y: "δpᵧ · Transverse polarisation"
+};
+const map = element("map");
+const slider = element("lag");
+const first = element("first");
+const second = element("second");
+const zeroX = x.indexOf(0);
+const zeroY = y.indexOf(0);
+const valuesPerPair = time.length * y.length * x.length;
+const noData = [203, 213, 225];
+let pair = null;
+let request = 0;
+let timer = null;
+let mapBounds = null;
+
+const raster = document.createElement("canvas");
+raster.width = x.length;
+raster.height = y.length;
+const rasterContext = raster.getContext("2d");
+const pixels = rasterContext.createImageData(x.length, y.length);
+
+function number(value) {
+  return String(Number(value.toPrecision(4)));
+}
+
+function formatUnits(a, b) {
+  if (a === "1") return b;
+  if (b === "1") return a;
+  return a === b ? `(${a})²` : `${a} × ${b}`;
+}
+
+function countAt(index) {
+  return pair.data.getBigUint64((valuesPerPair + index) * 8, true);
+}
+
+function valueAt(index) {
+  return countAt(index) > 0n ? pair.data.getFloat64(index * 8, true) : NaN;
+}
+
+function gridIndex(ix, iy) {
+  return (Number(slider.value) * y.length + iy) * x.length + ix;
+}
+
+function canvasContext(canvas) {
+  const width = canvas.clientWidth;
+  const height = canvas.clientHeight;
+  const ratio = window.devicePixelRatio || 1;
+  const deviceWidth = Math.max(1, Math.round(width * ratio));
+  const deviceHeight = Math.max(1, Math.round(height * ratio));
+  if (canvas.width !== deviceWidth || canvas.height !== deviceHeight) {
+    canvas.width = deviceWidth;
+    canvas.height = deviceHeight;
+  }
+  const context = canvas.getContext("2d");
+  context.setTransform(ratio, 0, 0, ratio, 0, 0);
+  context.clearRect(0, 0, width, height);
+  context.font = "12px system-ui, sans-serif";
+  context.fillStyle = "#334155";
+  context.strokeStyle = "#64748b";
+  context.setLineDash([]);
+  return {context, width, height};
+}
+
+function line(context, x1, y1, x2, y2) {
+  context.beginPath();
+  context.moveTo(x1, y1);
+  context.lineTo(x2, y2);
+  context.stroke();
+}
+
+function ticks(length, zero, extent) {
+  const indices = extent >= 250
+    ? [0, Math.floor(zero / 2), zero, Math.ceil((zero + length - 1) / 2), length - 1]
+    : [0, zero, length - 1];
+  return [...new Set(indices)];
+}
+
+function paintPixels() {
+  const {data} = pixels;
+  const limit = pair.limit || 1;
+  const lastStop = palette.length - 1;
+  for (let iy = 0; iy < y.length; ++iy) {
+    for (let ix = 0; ix < x.length; ++ix) {
+      const value = valueAt(gridIndex(ix, iy));
+      const pixel = ((y.length - 1 - iy) * x.length + ix) * 4;
+      if (Number.isFinite(value)) {
+        const s = Math.max(0, Math.min(lastStop, (1 + value / limit) * lastStop / 2));
+        const stop = Math.min(lastStop - 1, Math.floor(s));
+        const fraction = s - stop;
+        for (let channel = 0; channel < 3; ++channel) {
+          data[pixel + channel] = palette[stop][channel] * (1 - fraction) + palette[stop + 1][channel] * fraction;
+        }
+      } else {
+        data.set(noData, pixel);
+      }
+      data[pixel + 3] = 255;
+    }
+  }
+  rasterContext.putImageData(pixels, 0, 0);
+}
+
+function drawMap() {
+  const {context, width, height} = canvasContext(map);
+  const availableWidth = Math.max(width - 81, 1);
+  const availableHeight = height - 54;
+  const scale = Math.min(availableWidth / (dx * x.length), availableHeight / (dy * y.length));
+  const cellWidth = dx * scale;
+  const cellHeight = dy * scale;
+  const plotWidth = cellWidth * x.length;
+  const plotHeight = cellHeight * y.length;
+  const left = 61 + (availableWidth - plotWidth) / 2;
+  const top = 8 + (availableHeight - plotHeight) / 2;
+  const bottom = top + plotHeight;
+  const centerX = index => left + (index + 0.5) * cellWidth;
+  const centerY = index => bottom - (index + 0.5) * cellHeight;
+  mapBounds = {left, top, cellWidth, cellHeight};
+
+  paintPixels();
+  context.imageSmoothingEnabled = false;
+  context.drawImage(raster, left, top, plotWidth, plotHeight);
+  context.strokeRect(left, top, plotWidth, plotHeight);
+  context.strokeStyle = "rgba(30,41,59,0.55)";
+  context.setLineDash([4, 4]);
+  line(context, centerX(zeroX), top, centerX(zeroX), bottom);
+  line(context, left, centerY(zeroY), left + plotWidth, centerY(zeroY));
+  context.setLineDash([]);
+
+  context.textAlign = "center";
+  for (const i of ticks(x.length, zeroX, plotWidth)) context.fillText(number(x[i]), centerX(i), bottom + 16);
+  context.fillText("Δx (m)", left + plotWidth / 2, bottom + 35);
+  context.textAlign = "right";
+  for (const i of ticks(y.length, zeroY, plotHeight)) context.fillText(number(y[i]), left - 8, centerY(i) + 4);
+  context.save();
+  context.translate(left - 43, top + plotHeight / 2);
+  context.rotate(-Math.PI / 2);
+  context.textAlign = "center";
+  context.fillText("Δy (m)", 0, 0);
+  context.restore();
+}
+
+function drawCut(canvas, coordinates, zero, sample, axisLabel) {
+  const {context, width, height} = canvasContext(canvas);
+  const left = 64;
+  const right = width - 18;
+  const top = 12;
+  const bottom = height - 43;
+  const mid = (top + bottom) / 2;
+  const limit = pair.limit || 1;
+  const position = index => left + (right - left) * (index + 0.5) / coordinates.length;
+
+  context.textAlign = "right";
+  for (const value of [-limit, 0, limit]) {
+    const level = mid - value / limit * (bottom - top) / 2;
+    context.strokeStyle = value === 0 ? "#64748b" : "#e2e8f0";
+    line(context, left, level, right, level);
+    context.fillText(number(value), left - 7, level + 4);
+  }
+  context.strokeStyle = "#64748b";
+  line(context, left, top, left, bottom);
+  context.textAlign = "center";
+  for (const i of ticks(coordinates.length, zero, right - left)) {
+    context.fillText(number(coordinates[i]), position(i), bottom + 17);
+  }
+  context.fillText(axisLabel, (left + right) / 2, bottom + 35);
+
+  context.strokeStyle = "#24548f";
+  context.fillStyle = "#24548f";
+  context.lineWidth = 1.7;
+  let previous = null;
+  for (let i = 0; i < coordinates.length; ++i) {
+    const value = sample(i);
+    if (!Number.isFinite(value)) {
+      previous = null;
+      continue;
+    }
+    const current = [position(i), mid - value / limit * (bottom - top) / 2];
+    if (previous) line(context, ...previous, ...current);
+    context.beginPath();
+    context.arc(...current, 1.6, 0, Math.PI * 2);
+    context.fill();
+    previous = current;
+  }
+  context.lineWidth = 1;
+}
+
+function showProbe(ix, iy) {
+  const index = gridIndex(ix, iy);
+  const value = valueAt(index);
+  const count = countAt(index).toLocaleString("en-GB");
+  const covariance = Number.isFinite(value) ? number(value) : "undefined";
+  element("probe").textContent =
+    `Δx ${number(x[ix])} m · Δy ${number(y[iy])} m · C ${covariance} · ${count} valid pairs`;
+}
+
+function draw() {
+  if (!pair) return;
+  drawMap();
+  drawCut(element("x-cut"), x, zeroX, ix => valueAt(gridIndex(ix, zeroY)), "Δx (m)");
+  drawCut(element("y-cut"), y, zeroY, iy => valueAt(gridIndex(zeroX, iy)), "Δy (m)");
+  showProbe(zeroX, zeroY);
+}
+
+function setLag(index) {
+  slider.value = Math.max(0, Math.min(time.length - 1, index));
+  const label = `τ ${number(time[Number(slider.value)])} s`;
+  element("lag-label").textContent = label;
+  slider.setAttribute("aria-valuetext", label);
+  element("previous").disabled = Number(slider.value) === 0;
+  element("next").disabled = Number(slider.value) === time.length - 1;
+  draw();
+}
+
+async function selectPair() {
+  const currentRequest = ++request;
+  const a = Number(first.value);
+  const b = Number(second.value);
+  const source = element(`pair-${a}-${b}`);
+  pair = null;
+  document.querySelector(".plots").style.visibility = "hidden";
+  element("status").textContent = "Loading field pair…";
+  try {
+    const binary = atob(source.textContent);
+    const bytes = Uint8Array.from(binary, character => character.charCodeAt(0));
+    const stream = new Blob([bytes]).stream().pipeThrough(new DecompressionStream("gzip"));
+    const buffer = await new Response(stream).arrayBuffer();
+    if (currentRequest !== request) return;
+    if (buffer.byteLength !== valuesPerPair * 16) throw new Error("unexpected data size");
+    pair = {data: new DataView(buffer), limit: Number(source.dataset.limit)};
+    const limit = pair.limit || 1;
+    element("minimum").textContent = number(-limit);
+    element("maximum").textContent = number(limit);
+    element("scale-label").textContent = `Covariance · ${formatUnits(units[a], units[b])}`;
+    element("status").textContent = "";
+    document.querySelector(".plots").style.visibility = "visible";
+    draw();
+  } catch (error) {
+    if (currentRequest === request) element("status").textContent = `Unable to load field pair (${error.message}).`;
+  }
+}
+
+element("source").textContent = [config.runName, config.archiveName].filter(Boolean).join(" · ");
+element("gradient").style.background = `linear-gradient(to right, ${palette.map(rgb => `rgb(${rgb.join(",")})`).join(",")})`;
+for (const control of [first, second]) {
+  for (const [index, name] of components.entries()) {
+    const option = new Option(labels[name] || name, index);
+    control.add(option);
+  }
+  control.value = String(Math.max(0, components.indexOf("rho_per_m2")));
+  control.addEventListener("change", selectPair);
+}
+slider.max = time.length - 1;
+slider.disabled = time.length === 1;
+slider.addEventListener("input", () => setLag(Number(slider.value)));
+element("previous").onclick = () => setLag(Number(slider.value) - 1);
+element("next").onclick = () => setLag(Number(slider.value) + 1);
+element("play").disabled = time.length === 1;
+element("play").onclick = () => {
+  if (timer === null) {
+    timer = setInterval(() => setLag((Number(slider.value) + 1) % time.length), 160);
+  } else {
+    clearInterval(timer);
+    timer = null;
+  }
+  element("play").textContent = timer === null ? "Play" : "Pause";
+};
+map.addEventListener("pointermove", event => {
+  if (!pair || !mapBounds) return;
+  const rect = map.getBoundingClientRect();
+  const {left, top, cellWidth, cellHeight} = mapBounds;
+  const ix = Math.floor((event.clientX - rect.left - left) / cellWidth);
+  const iy = y.length - 1 - Math.floor((event.clientY - rect.top - top) / cellHeight);
+  if (ix >= 0 && ix < x.length && iy >= 0 && iy < y.length) showProbe(ix, iy);
+});
+map.addEventListener("pointerleave", () => {
+  if (pair) showProbe(zeroX, zeroY);
+});
+window.addEventListener("resize", draw);
+setLag(time.reduce((nearest, lag, index) => Math.abs(lag) < Math.abs(time[nearest]) ? index : nearest, 0));
+selectPair();
+</script>
+</body>
+</html>

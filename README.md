@@ -101,6 +101,37 @@ The script needs only Python 3. Add `--png` to also export PNG images using
 `rsvg-convert`, `--every 5` to render every fifth window, or
 `--fields density velocity` to choose panels.
 
+For the fully periodic unidirectional case, subtract the bulk means and view
+the fluctuation fields with:
+
+```bash
+python3 scripts/fluctuation_fields.py results/macroscopic-smoke --start-time-s 2
+```
+
+Choose the start time for the part of the run you want to average. Open
+`results/macroscopic-smoke/fluctuations/field_images/index.html` to view the
+residuals. The matching CSVs and reference means are in `fluctuations/fields/`.
+
+Compute spatial and temporal correlations from those residuals with NumPy.
+
+```bash
+python3 scripts/correlate_fields.py results/macroscopic-smoke
+python3 scripts/correlate_fields.py results/macroscopic-smoke --fields all
+```
+
+The default computes density autocorrelation. Use `--fields density velocity`
+to select field groups. See the [correlation estimator and archive layout](docs/coarse-graining.md#space-and-time-correlations).
+
+Generate a local viewer from a correlation archive with the following command.
+
+```bash
+python3 scripts/visualise_correlations.py results/macroscopic-smoke/fluctuations/correlations_all.npz
+```
+
+Open the resulting `correlations_all.html` alongside the archive. Choose a
+field pair and scrub the time lag to see spatial correlations and the two
+axis cuts. Use `--min-lag-s -2 --max-lag-s 2` to embed a smaller lag range.
+
 ## Direction objective
 
 Set the direction mode in the configuration's existing `[scenario]` section:

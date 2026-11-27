@@ -8,7 +8,7 @@ import unittest
 import xml.etree.ElementTree as ET
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
-from visualise_fields import load_run, read_window, render_svg, scales, visualise
+from visualise_fields import load_run, plot_scales, read_window, render_svg, visualise
 
 
 class FieldVisualisationTest(unittest.TestCase):
@@ -42,7 +42,7 @@ class FieldVisualisationTest(unittest.TestCase):
     def test_scales_geometry_direction_and_undefined_cells(self):
         metadata, windows = load_run(self.run)
         fields = metadata["fields"]
-        maxima = scales(windows, fields)
+        maxima, _ = plot_scales(windows, fields)
         self.assertEqual(maxima, {"density": 9, "velocity": 5, "polarisation": 1})
         rows = read_window(windows[0].path, fields)
         root = ET.fromstring(render_svg(rows, windows[0], metadata, fields, maxima, "test <run>", 1))
@@ -74,7 +74,7 @@ class FieldVisualisationTest(unittest.TestCase):
         metadata, windows = load_run(self.run)
         windows[0].path.write_text("ix,iy\n0,0\n")
         with self.assertRaisesRegex(ValueError, "missing columns"):
-            scales(windows, metadata["fields"])
+            plot_scales(windows, metadata["fields"])
 
 
 if __name__ == "__main__":
