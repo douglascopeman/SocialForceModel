@@ -179,8 +179,6 @@ void Simulation::step(double time_step_s) {
             if (i != j) {
                 const auto evaluation = evaluate_pair_force(agents_[i], agents_[j]);
                 total_forces[i] += evaluation.force;
-                ++encounter_statistics_.pair_force_evaluations;
-                if (evaluation.used_upward_tie_break) ++encounter_statistics_.upward_tie_breaks;
             }
         }
     }
