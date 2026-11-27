@@ -50,6 +50,8 @@ if(SFM_BUILD_TESTS)
         ${CMAKE_CURRENT_SOURCE_DIR}/config/unidirectional_periodic.toml)
     find_package(Python3 QUIET COMPONENTS Interpreter)
     if(Python3_Interpreter_FOUND)
+        add_test(NAME field_visualisation COMMAND ${Python3_EXECUTABLE}
+            ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_field_visualisation.py)
         add_test(NAME field_output COMMAND ${Python3_EXECUTABLE}
             ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_field_output.py $<TARGET_FILE:sfm_sim>)
         add_test(NAME lane_analysis COMMAND ${Python3_EXECUTABLE}

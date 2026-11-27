@@ -88,6 +88,19 @@ every cell. Enabling fields leaves microscopic trajectories unchanged.
 See [the estimator and output conventions](docs/coarse-graining.md) for kernel
 integration, periodic and physical boundaries, conservation, and support limits.
 
+To view the fields as a sequence of images:
+
+```bash
+python3 scripts/visualise_fields.py results/macroscopic-smoke
+```
+
+Open `results/macroscopic-smoke/field_images/index.html` in a browser to step
+through windows or play the sequence. Each SVG shows the saved fields with
+fixed colour scales across time; velocity and polarisation include arrows.
+The script needs only Python 3. Add `--png` to also export PNG images using
+`rsvg-convert`, `--every 5` to render every fifth window, or
+`--fields density velocity` to choose panels.
+
 ## Direction objective
 
 Set the direction mode in the configuration's existing `[scenario]` section:

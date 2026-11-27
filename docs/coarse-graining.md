@@ -130,6 +130,33 @@ index, and matching window filenames. Use `windows.csv` to select current files;
 old windows beyond the new run's end may remain. Distinct experiment output
 directories preserve earlier results.
 
+## Viewing the fields
+
+```bash
+python3 scripts/visualise_fields.py results/macroscopic-smoke
+# Optional PNG exports; requires rsvg-convert:
+python3 scripts/visualise_fields.py results/macroscopic-smoke --png
+```
+
+This writes one SVG per selected window and `field_images/index.html`, a local
+viewer with previous/next buttons, a time slider and playback. No Python plotting
+packages or web server are required. By default it renders all fields saved in
+the run. Use `--fields density velocity` to choose panels, `--every 5` to render
+every fifth window, `--arrow-stride 3` for fewer arrows, or
+`--output-directory PATH` to write somewhere else.
+
+Density is a heatmap; velocity shows the magnitude of the mean velocity with
+velocity arrows; polarisation shows its magnitude with mean unit-velocity
+arrows. Colour and arrow scales are fixed across the selected windows;
+polarisation always uses `[0,1]`. The grid retains actual cell dimensions and
+equal spatial scale on the axes, with positive y pointing upwards. Dashed
+edges identify periodic joins. Undefined conditional fields are gray. Finite
+values with low support are displayed without a statistical support threshold.
+The viewer labels actual averaging intervals, rather than instantaneous times;
+playback advances one window every 300 ms, including any final partial window.
+Only files listed in `windows.csv` are read, so stale windows do not enter the
+sequence or its colour-scale calculation.
+
 ## Extending the field set
 
 `CoarseGrainingConfig` contains the selected `MacroscopicField` values.
