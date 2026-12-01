@@ -56,6 +56,8 @@ if(SFM_BUILD_TESTS)
             ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_fluctuation_fields.py)
         add_test(NAME field_correlations COMMAND ${Python3_EXECUTABLE}
             ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_field_correlations.py)
+        add_test(NAME fourier_correlations COMMAND ${Python3_EXECUTABLE}
+            ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_fourier_correlations.py)
         add_test(NAME field_output COMMAND ${Python3_EXECUTABLE}
             ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_field_output.py $<TARGET_FILE:sfm_sim>)
         add_test(NAME lane_analysis COMMAND ${Python3_EXECUTABLE}

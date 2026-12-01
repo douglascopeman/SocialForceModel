@@ -18,6 +18,7 @@ SCRIPTS = Path(__file__).resolve().parents[1] / "scripts"
 sys.path.insert(0, str(SCRIPTS))
 if np is not None:
     from correlate_fields import fill_tensor
+    from fourier_correlations import FOURIER_AXES
     from visualise_correlations import lag_range, visualise_correlations
 
 
@@ -108,8 +109,8 @@ class FieldCorrelationTest(unittest.TestCase):
         viewer = visualise_correlations(archive, min_lag_s=-1, max_lag_s=0)
         html = viewer.read_text(encoding="utf-8")
         config = json.loads(re.search(r'id="viewer-config">([^<]+)</script>', html)[1])
-        self.assertEqual(config["time"], [-1.0, 0.0])
-        payload = re.search(r'id="pair-0-1" data-limit="[^"]+">([^<]+)</script>', html)[1]
+        self.assertEqual(config["views"][0]["axes"][0]["values"], [-1.0, 0.0])
+        payload = re.search(r'id="pair-0-0-1" [^>]*>([^<]+)</script>', html)[1]
         payload = gzip.decompress(base64.b64decode(payload))
         with np.load(archive, allow_pickle=False) as tensor:
             values = tensor["covariance"][0, 1, :2].ravel()
@@ -117,6 +118,53 @@ class FieldCorrelationTest(unittest.TestCase):
             np.testing.assert_array_equal(np.frombuffer(payload, "<f8", count=4), values)
             np.testing.assert_array_equal(np.frombuffer(payload, "<u8", offset=32), counts)
         self.assertEqual(lag_range(np.arange(4) * 0.2, 0.6, 0.6), slice(3, 4))
+
+    def test_viewer_switches_fourier_archives_and_preserves_complex_field_pairs(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        root = Path(temporary.name)
+        lags = ("lag_time_s", "lag_y_m", "lag_x_m")
+        space_axes = (lags[0], *FOURIER_AXES[1:])
+        time_axes = (FOURIER_AXES[0], *lags[1:])
+        cases = [
+            ("spatial_spectrum", space_axes, np.array([[[True, False, True]]] * 4).reshape(2, 2, 3)),
+            ("temporal_spectrum", time_axes, np.ones((2, 2, 3, 4), dtype=bool)),
+            ("space_time_spectral_density", FOURIER_AXES, np.ones((2, 2), dtype=bool)),
+        ]
+        values = np.arange(-72, 72).reshape(2, 2, 3, 3, 4)
+        spectrum = values + 0.5j * (values + 1)
+        for key, axes, validity in cases:
+            np.savez_compressed(
+                root / f"{key}.npz", **{key: spectrum}, valid_transform=validity,
+                axis_order=["component_a", "component_b", *axes],
+                components=["u_x_m_per_s", "rho_per_m2"], component_units=["m/s", "agents/m^2"],
+                **dict(zip(axes, ([-2, 0, 2], [-1, 0, 1], [-2, -1, 0, 1]))),
+                metadata_json=json.dumps({"measure_units": "m^2 s", "time_exponent": "-i * omega * lag_time"}),
+            )
+        subprocess.run(
+            [sys.executable, str(SCRIPTS / "visualise_correlations.py"),
+             *(str(root / f"{key}.npz") for key, _, _ in cases), "--min-lag-s", "0"],
+            check=True, capture_output=True, text=True,
+        )
+        html = (root / "correlation_explorer.html").read_text(encoding="utf-8")
+        config = json.loads(re.search(r'id="viewer-config">([^<]+)</script>', html)[1])
+        views = config["views"]
+        self.assertEqual([view["mode"] for view in views], [case[0] for case in cases])
+        self.assertEqual([view["defaultSliceAxis"] for view in views], [0, 0, 1])
+        self.assertEqual(views[0]["axes"][0]["values"], [0, 2])
+        self.assertEqual(views[1]["axes"][0]["values"], [-2, 0, 2])
+        for index, (_, axes, _) in enumerate(cases):
+            view = views[index]
+            self.assertEqual([axis["key"] for axis in view["axes"]], list(axes))
+            self.assertEqual(view["components"], ["u_x_m_per_s", "rho_per_m2"])
+            payload = re.search(rf'id="pair-{index}-0-1" [^>]*>([^<]+)</script>', html)[1]
+            real, imaginary = np.split(np.frombuffer(gzip.decompress(base64.b64decode(payload)), "<f8"), 2)
+            expected = spectrum[0, 1].copy()
+            if index == 0:
+                expected = expected[1:]
+                expected[0] = complex(np.nan, np.nan)
+            np.testing.assert_array_equal(real, expected.real.ravel())
+            np.testing.assert_array_equal(imaginary, expected.imag.ravel())
 
 
 if __name__ == "__main__":

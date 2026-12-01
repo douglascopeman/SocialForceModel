@@ -1,7 +1,7 @@
 [run]
 name = "macroscopic"
 seed = 20261117
-duration_s = 20.0
+duration_s = 100.0
 time_step_s = 0.01
 
 [scenario]
@@ -9,13 +9,13 @@ type = "unidirectional"
 direction_mode = "fixed_vector"
 
 [domain]
-width_m = 20.0
+width_m = 40.0
 height_m = 10.0
 boundary_x = "periodic"
 boundary_y = "periodic"
 
 [agents]
-count = 400
+count = 1000
 initial_placement = "uniform"
 initial_minimum_separation_m = 0.4
 desired_speed_mean_m_per_s = 1.34

@@ -132,6 +132,33 @@ Open the resulting `correlations_all.html` alongside the archive. Choose a
 field pair and scrub the time lag to see spatial correlations and the two
 axis cuts. Use `--min-lag-s -2 --max-lag-s 2` to embed a smaller lag range.
 
+Compute the space time spectral density from a correlation archive.
+
+```bash
+python3 scripts/fourier_correlations.py results/macroscopic-smoke/fluctuations/correlations_density.npz
+```
+
+Use `--space` or `--time` for just that transform. The script saves complex
+coefficients and their axes in a compressed `.npz`.
+[Fourier convention and archive layout](docs/coarse-graining.md#space-time-spectral-density)
+
+Pass several archives to explore the different axes in one HTML viewer.
+
+```bash
+sfm_corr=results/macroscopic-smoke/fluctuations/correlations_density.npz
+python3 scripts/fourier_correlations.py "$sfm_corr" --space
+python3 scripts/fourier_correlations.py "$sfm_corr" --time
+python3 scripts/visualise_correlations.py "$sfm_corr" \
+  "${sfm_corr%.npz}_spatial_spectrum.npz" \
+  "${sfm_corr%.npz}_temporal_spectrum.npz" \
+  "${sfm_corr%.npz}_space_time_spectral_density.npz"
+```
+
+Open `correlation_explorer.html` alongside the archives. Choose an archive,
+field pair, slice axis, and the part of the complex result to display. Click
+the map to place both cuts. In the joint spectrum, start with the `k_y` slider
+at zero and narrow the frequency range to inspect a peak at fixed `k_x`.
+
 ## Direction objective
 
 Set the direction mode in the configuration's existing `[scenario]` section:

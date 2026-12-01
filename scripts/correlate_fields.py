@@ -17,6 +17,7 @@ from visualise_fields import FIELD_COLUMNS, load_run, read_window
 
 UNITS = {"density": "agents/m^2", "velocity": "m/s", "polarisation": "1"}
 COLUMN_UNITS = {column: UNITS[field] for field, columns in FIELD_COLUMNS.items() for column in columns}
+AXIS_ORDER = ("component_a", "component_b", "lag_time_s", "lag_y_m", "lag_x_m")
 SPACETIME_AXES = (0, 1, 2)
 
 
@@ -185,7 +186,7 @@ def correlate(run_directory, selection=("density",), output=None):
     axes = {
         "components": columns,
         "component_units": [COLUMN_UNITS[column] for column in columns],
-        "axis_order": ["component_a", "component_b", "lag_time_s", "lag_y_m", "lag_x_m"],
+        "axis_order": AXIS_ORDER,
         "lag_time_s": np.arange(1 - nt, nt) * window_width,
         "lag_y_m": (np.arange(ny) - ny // 2) * dy,
         "lag_x_m": (np.arange(nx) - nx // 2) * dx,

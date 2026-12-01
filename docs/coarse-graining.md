@@ -256,6 +256,67 @@ for each component pair.
 The viewer embeds the selected lags from the archive. Use `--min-lag-s` and
 `--max-lag-s` to restrict the export, or `--output PATH.html` to change its name.
 
+### Space time spectral density
+
+```bash
+python3 scripts/fourier_correlations.py results/macroscopic-smoke/fluctuations/correlations_density.npz
+```
+
+The default transforms all three lag axes and saves
+`correlations_density_space_time_spectral_density.npz`. Use `--space` for
+both spatial axes only, `--time` for the time axis only, or both flags for
+the joint transform. Use `--output PATH.npz` to choose the file.
+
+The joint transform sums `C_ab(r, τ) * exp(iωτ - ik·r)` over the saved lags,
+multiplied by the time and spatial lag spacings `Δτ Δx Δy`. For a single
+transform the sum, phase and spacing factor use just the transformed axes.
+Angular frequencies and wave numbers are centred at zero, in rad/s and rad/m.
+Coefficients retain their real and imaginary parts. The spacing factor adds
+units of `m^2 s`, `m^2`, or `s` to the covariance units.
+
+Each archive stores `components`, `component_units`, `axis_order`, coordinate
+arrays, and `metadata_json`. The joint array is named
+`space_time_spectral_density` and has axes
+`[component_a, component_b, omega_rad_per_s, k_y_rad_per_m, k_x_rad_per_m]`.
+The arrays for the single transforms are named `spatial_spectrum` and
+`temporal_spectrum` and retain the untransformed lag coordinates.
+
+`valid_transform` flags complete inputs on the axes listed by
+`valid_transform_axis_order`. A transformed slice with an undefined input lag
+has `nan` coefficients. The calculation uses the saved finite lag range with
+equal weight per lag. In particular, the time transform uses the saved
+overlap-normalised covariance, which can give negative real estimates in an
+autocorrelation spectrum at finite sample size.
+
+### Exploring correlation and Fourier axes
+
+Pass one or more `.npz` archives to `scripts/visualise_correlations.py`. With
+several inputs it writes `correlation_explorer.html` beside the first one, with
+an archive selector. Each view uses the fields, coordinates, and transform
+convention recorded in that archive.
+
+| Archive | Default slider | Default map (horizontal, vertical) |
+| --- | --- | --- |
+| Lag correlations | `τ` | `Δx, Δy` |
+| Spatial Fourier | `τ` | `k_x, k_y` |
+| Temporal Fourier | `ω` | `Δx, Δy` |
+| Space time spectral density | `k_y` | `k_x, ω` |
+
+Choose any of the three axes as the slider. The other two form the map.
+Click the map to place the line cuts or choose the position of the vertical
+cut from the dropdown. When frequency is vertical, the upper line plot is
+the frequency cut and its range can be narrowed around zero.
+
+The field selectors preserve the order of the pair. Fourier archives offer
+real, imaginary, and magnitude views, with a diverging colour scale for the
+signed parts. Autocorrelation pairs in the joint spectrum report the maximum
+imaginary residual relative to the real part. Undefined coefficients appear
+in grey. Lag correlations report the number of valid pairs when you hover.
+
+The exporter embeds the supplied archive data. Use the lag bounds to limit
+the time axis in archives with `τ`, or select a subset of fields when
+generating correlations to make a smaller explorer.
+
 ## Extending the field set
 
 `CoarseGrainingConfig` contains the selected `MacroscopicField` values.

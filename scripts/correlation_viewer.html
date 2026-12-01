@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Spatial correlations</title>
+<title>Correlation explorer</title>
 <style>
   :root {
     color-scheme: light;
@@ -23,8 +23,10 @@
   .controls, .time-controls, .fields { display: flex; align-items: end; gap: 12px; flex-wrap: wrap; }
   .controls { justify-content: space-between; margin-bottom: 16px; }
   .fields, .time-controls { flex: 1 1 auto; }
+  .controls [hidden] { display: none; }
   .time-controls { align-items: center; }
-  .fields label { display: grid; gap: 4px; font-size: 13px; }
+  .fields label { display: grid; gap: 4px; font-size: 13px; min-width: 0; }
+  #view { max-width: min(80vw, 34rem); }
   button, select {
     font: inherit; color: inherit; background: #f8fafc; border: 1px solid #94a3b8;
     border-radius: 6px; padding: 7px 10px;
@@ -57,13 +59,33 @@
 <body>
 <main>
   <header>
-    <h1>Spatial correlations</h1>
+    <h1>Correlation explorer</h1>
     <p class="secondary" id="source"></p>
+    <p class="secondary" id="imaginary-residual" hidden></p>
   </header>
   <div class="controls panel">
-    <div class="fields">
+    <div class="fields" id="pair-controls">
+      <label id="view-label">Archive <select id="view"></select></label>
       <label>Field A <select id="first"></select></label>
       <label>Field B (shifted) <select id="second"></select></label>
+      <label id="part-label">Show
+        <select id="part">
+          <option value="0">Real</option>
+          <option value="1">Imaginary</option>
+          <option value="2">Magnitude</option>
+        </select>
+      </label>
+    </div>
+    <div class="fields">
+      <label>Slice axis <select id="slice-axis"></select></label>
+      <label><span id="cut-label">Cut position</span><select id="cut-position"></select></label>
+      <label id="frequency-label" hidden>Frequency range <select id="frequency-range"></select></label>
+      <label>Map scale
+        <select id="map-scale">
+          <option value="fixed">All slices</option>
+          <option value="slice">Current slice</option>
+        </select>
+      </label>
     </div>
     <div class="time-controls">
       <button id="previous" type="button">Previous</button>
@@ -76,24 +98,24 @@
   <p id="status" class="secondary" role="status"></p>
   <div class="plots">
     <section class="panel" aria-labelledby="map-heading">
-      <h2 id="map-heading">Spatial correlation map</h2>
-      <canvas id="map" aria-label="Covariance by streamwise and transverse separation"></canvas>
+      <h2 id="map-heading">Correlation map</h2>
+      <canvas id="map" aria-label="Correlation map"></canvas>
       <div class="scale">
         <div id="gradient"></div>
-        <div class="ticks secondary"><span id="minimum"></span><span>0</span><span id="maximum"></span></div>
+        <div class="ticks secondary"><span id="minimum"></span><span id="midpoint"></span><span id="maximum"></span></div>
         <p id="scale-label" class="secondary"></p>
       </div>
       <p id="probe"></p>
-      <p class="secondary"><span class="swatch"></span> Undefined · Scales fixed across displayed lags for this pair</p>
+      <p class="secondary"><span class="swatch"></span> Undefined · Select a point on the map to place both cuts.</p>
     </section>
     <div class="cuts">
       <section class="panel">
-        <h2>Streamwise cut · Δy = 0</h2>
-        <canvas id="x-cut" class="cut" aria-label="Covariance by streamwise separation at zero transverse separation"></canvas>
+        <h2 id="x-cut-heading">Horizontal cut</h2>
+        <canvas id="x-cut" class="cut" aria-labelledby="x-cut-heading"></canvas>
       </section>
       <section class="panel">
-        <h2>Transverse cut · Δx = 0</h2>
-        <canvas id="y-cut" class="cut" aria-label="Covariance by transverse separation at zero streamwise separation"></canvas>
+        <h2 id="y-cut-heading">Vertical cut</h2>
+        <canvas id="y-cut" class="cut" aria-labelledby="y-cut-heading"></canvas>
       </section>
     </div>
   </div>
@@ -105,7 +127,6 @@
 
 const element = id => document.getElementById(id);
 const config = JSON.parse(element("viewer-config").textContent);
-const {components, units, time, x, y, dx, dy, palette} = config;
 const labels = {
   rho_per_m2: "δρ · Density",
   u_x_m_per_s: "δuₓ · Streamwise velocity",
@@ -114,27 +135,39 @@ const labels = {
   polarisation_x: "δpₓ · Streamwise polarisation",
   polarisation_y: "δpᵧ · Transverse polarisation"
 };
+const partLabels = ["Real part", "Imaginary part", "Magnitude"];
+const partSymbols = ["Re", "Im", "|·|"];
 const map = element("map");
 const slider = element("lag");
 const first = element("first");
 const second = element("second");
-const zeroX = x.indexOf(0);
-const zeroY = y.indexOf(0);
-const valuesPerPair = time.length * y.length * x.length;
-const noData = [203, 213, 225];
+const raster = document.createElement("canvas");
+const rasterContext = raster.getContext("2d");
+let viewIndex = 0;
+let view;
+let layout;
+let pixels;
 let pair = null;
+let part = 0;
 let request = 0;
 let timer = null;
-let mapBounds = null;
-
-const raster = document.createElement("canvas");
-raster.width = x.length;
-raster.height = y.length;
-const rasterContext = raster.getContext("2d");
-const pixels = rasterContext.createImageData(x.length, y.length);
+let mapBounds;
+let cutX, cutY, yStart, yStop;
 
 function number(value) {
   return String(Number(value.toPrecision(4)));
+}
+
+function nearestZero(values) {
+  return values.reduce((index, value, i) => Math.abs(value) < Math.abs(values[index]) ? i : index, 0);
+}
+
+function axisLabel(axis) {
+  return `${axis.symbol} (${axis.unit})`;
+}
+
+function coordinate(axis, index) {
+  return `${axis.symbol} ${number(axis.values[index])} ${axis.unit}`;
 }
 
 function formatUnits(a, b) {
@@ -143,16 +176,24 @@ function formatUnits(a, b) {
   return a === b ? `(${a})²` : `${a} × ${b}`;
 }
 
+function isCovariance() {
+  return view.mode === "covariance";
+}
+
 function countAt(index) {
-  return pair.data.getBigUint64((valuesPerPair + index) * 8, true);
+  return pair.data.getBigUint64((layout.volume + index) * 8, true);
 }
 
 function valueAt(index) {
-  return countAt(index) > 0n ? pair.data.getFloat64(index * 8, true) : NaN;
+  const real = pair.data.getFloat64(index * 8, true);
+  if (isCovariance()) return countAt(index) > 0n ? real : NaN;
+  if (part === 0) return real;
+  const imaginary = pair.data.getFloat64((layout.volume + index) * 8, true);
+  return part === 1 ? imaginary : Math.hypot(real, imaginary);
 }
 
 function gridIndex(ix, iy) {
-  return (Number(slider.value) * y.length + iy) * x.length + ix;
+  return Number(slider.value) * layout.sliceStride + iy * layout.yStride + ix * layout.xStride;
 }
 
 function canvasContext(canvas) {
@@ -189,23 +230,29 @@ function ticks(length, zero, extent) {
   return [...new Set(indices)];
 }
 
-function paintPixels() {
+function limits(maximum) {
+  const high = maximum || 1;
+  return {low: part === 2 ? 0 : -high, high};
+}
+
+function paintPixels({low, high}) {
   const {data} = pixels;
-  const limit = pair.limit || 1;
+  const palette = part === 2 ? config.magnitudePalette : config.signedPalette;
   const lastStop = palette.length - 1;
-  for (let iy = 0; iy < y.length; ++iy) {
-    for (let ix = 0; ix < x.length; ++ix) {
+  const {nx, ny} = layout;
+  for (let iy = yStart; iy < yStop; ++iy) {
+    for (let ix = 0; ix < nx; ++ix) {
       const value = valueAt(gridIndex(ix, iy));
-      const pixel = ((y.length - 1 - iy) * x.length + ix) * 4;
+      const pixel = ((ny - 1 - iy) * nx + ix) * 4;
       if (Number.isFinite(value)) {
-        const s = Math.max(0, Math.min(lastStop, (1 + value / limit) * lastStop / 2));
+        const s = Math.max(0, Math.min(lastStop, (value - low) / (high - low) * lastStop));
         const stop = Math.min(lastStop - 1, Math.floor(s));
         const fraction = s - stop;
         for (let channel = 0; channel < 3; ++channel) {
           data[pixel + channel] = palette[stop][channel] * (1 - fraction) + palette[stop + 1][channel] * fraction;
         }
       } else {
-        data.set(noData, pixel);
+        data.set([203, 213, 225], pixel);
       }
       data[pixel + 3] = 255;
     }
@@ -213,85 +260,97 @@ function paintPixels() {
   rasterContext.putImageData(pixels, 0, 0);
 }
 
-function drawMap() {
+function drawMap(range) {
   const {context, width, height} = canvasContext(map);
+  const {x, y, nx, ny, zeroX, zeroY} = layout;
   const availableWidth = Math.max(width - 81, 1);
   const availableHeight = height - 54;
-  const scale = Math.min(availableWidth / (dx * x.length), availableHeight / (dy * y.length));
-  const cellWidth = dx * scale;
-  const cellHeight = dy * scale;
-  const plotWidth = cellWidth * x.length;
-  const plotHeight = cellHeight * y.length;
+  const shownRows = yStop - yStart;
+  let cellWidth = availableWidth / nx;
+  let cellHeight = availableHeight / shownRows;
+  if (x.unit === y.unit) {
+    const scale = Math.min(cellWidth / x.step, cellHeight / y.step);
+    cellWidth = x.step * scale;
+    cellHeight = y.step * scale;
+  }
+  const plotWidth = cellWidth * nx;
+  const plotHeight = cellHeight * shownRows;
   const left = 61 + (availableWidth - plotWidth) / 2;
   const top = 8 + (availableHeight - plotHeight) / 2;
   const bottom = top + plotHeight;
   const centerX = index => left + (index + 0.5) * cellWidth;
-  const centerY = index => bottom - (index + 0.5) * cellHeight;
+  const centerY = index => bottom - (index - yStart + 0.5) * cellHeight;
   mapBounds = {left, top, cellWidth, cellHeight};
 
-  paintPixels();
+  paintPixels(range);
   context.imageSmoothingEnabled = false;
-  context.drawImage(raster, left, top, plotWidth, plotHeight);
+  context.drawImage(raster, 0, ny - yStop, nx, shownRows, left, top, plotWidth, plotHeight);
   context.strokeRect(left, top, plotWidth, plotHeight);
   context.strokeStyle = "rgba(30,41,59,0.55)";
   context.setLineDash([4, 4]);
-  line(context, centerX(zeroX), top, centerX(zeroX), bottom);
-  line(context, left, centerY(zeroY), left + plotWidth, centerY(zeroY));
+  line(context, centerX(cutX), top, centerX(cutX), bottom);
+  line(context, left, centerY(cutY), left + plotWidth, centerY(cutY));
   context.setLineDash([]);
 
   context.textAlign = "center";
-  for (const i of ticks(x.length, zeroX, plotWidth)) context.fillText(number(x[i]), centerX(i), bottom + 16);
-  context.fillText("Δx (m)", left + plotWidth / 2, bottom + 35);
+  for (const i of ticks(nx, zeroX, plotWidth)) context.fillText(number(x.values[i]), centerX(i), bottom + 16);
+  context.fillText(axisLabel(x), left + plotWidth / 2, bottom + 35);
   context.textAlign = "right";
-  for (const i of ticks(y.length, zeroY, plotHeight)) context.fillText(number(y[i]), left - 8, centerY(i) + 4);
+  for (const i of ticks(shownRows, zeroY - yStart, plotHeight)) {
+    context.fillText(number(y.values[yStart + i]), left - 8, centerY(yStart + i) + 4);
+  }
   context.save();
   context.translate(left - 43, top + plotHeight / 2);
   context.rotate(-Math.PI / 2);
   context.textAlign = "center";
-  context.fillText("Δy (m)", 0, 0);
+  context.fillText(axisLabel(y), 0, 0);
   context.restore();
 }
 
-function drawCut(canvas, coordinates, zero, sample, axisLabel) {
+function drawCut(canvas, coordinates, axis, sample) {
   const {context, width, height} = canvasContext(canvas);
   const left = 64;
   const right = width - 18;
   const top = 12;
   const bottom = height - 43;
-  const mid = (top + bottom) / 2;
-  const limit = pair.limit || 1;
+  const values = coordinates.map((_, index) => sample(index));
+  const maximum = isCovariance() ? pair.limits[0] :
+    values.reduce((limit, value) => Number.isFinite(value) ? Math.max(limit, Math.abs(value)) : limit, 0);
+  const {low, high} = limits(maximum);
   const position = index => left + (right - left) * (index + 0.5) / coordinates.length;
+  const level = value => bottom - (value - low) / (high - low) * (bottom - top);
 
   context.textAlign = "right";
-  for (const value of [-limit, 0, limit]) {
-    const level = mid - value / limit * (bottom - top) / 2;
+  for (const value of [low, (low + high) / 2, high]) {
     context.strokeStyle = value === 0 ? "#64748b" : "#e2e8f0";
-    line(context, left, level, right, level);
-    context.fillText(number(value), left - 7, level + 4);
+    line(context, left, level(value), right, level(value));
+    context.fillText(number(value), left - 7, level(value) + 4);
   }
   context.strokeStyle = "#64748b";
   line(context, left, top, left, bottom);
   context.textAlign = "center";
-  for (const i of ticks(coordinates.length, zero, right - left)) {
+  for (const i of ticks(coordinates.length, nearestZero(coordinates), right - left)) {
     context.fillText(number(coordinates[i]), position(i), bottom + 17);
   }
-  context.fillText(axisLabel, (left + right) / 2, bottom + 35);
+  context.fillText(axisLabel(axis), (left + right) / 2, bottom + 35);
 
   context.strokeStyle = "#24548f";
   context.fillStyle = "#24548f";
   context.lineWidth = 1.7;
   let previous = null;
   for (let i = 0; i < coordinates.length; ++i) {
-    const value = sample(i);
+    const value = values[i];
     if (!Number.isFinite(value)) {
       previous = null;
       continue;
     }
-    const current = [position(i), mid - value / limit * (bottom - top) / 2];
+    const current = [position(i), level(value)];
     if (previous) line(context, ...previous, ...current);
-    context.beginPath();
-    context.arc(...current, 1.6, 0, Math.PI * 2);
-    context.fill();
+    if (coordinates.length <= 100 || !previous && !Number.isFinite(values[i + 1])) {
+      context.beginPath();
+      context.arc(...current, 1.6, 0, Math.PI * 2);
+      context.fill();
+    }
     previous = current;
   }
   context.lineWidth = 1;
@@ -300,97 +359,259 @@ function drawCut(canvas, coordinates, zero, sample, axisLabel) {
 function showProbe(ix, iy) {
   const index = gridIndex(ix, iy);
   const value = valueAt(index);
-  const count = countAt(index).toLocaleString("en-GB");
-  const covariance = Number.isFinite(value) ? number(value) : "undefined";
-  element("probe").textContent =
-    `Δx ${number(x[ix])} m · Δy ${number(y[iy])} m · C ${covariance} · ${count} valid pairs`;
+  const displayed = Number.isFinite(value) ? number(value) : "undefined";
+  const location = `${coordinate(layout.x, ix)} · ${coordinate(layout.y, iy)}`;
+  element("probe").textContent = isCovariance()
+    ? `${location} · C ${displayed} · ${countAt(index).toLocaleString("en-GB")} valid pairs`
+    : `${location} · ${partSymbols[part]} ${displayed}`;
+}
+
+function mapLimit() {
+  if (element("map-scale").value === "fixed") return pair.limits[part];
+  let maximum = 0;
+  for (let iy = yStart; iy < yStop; ++iy) {
+    for (let ix = 0; ix < layout.nx; ++ix) {
+      const value = valueAt(gridIndex(ix, iy));
+      if (Number.isFinite(value)) maximum = Math.max(maximum, Math.abs(value));
+    }
+  }
+  return maximum;
 }
 
 function draw() {
   if (!pair) return;
-  drawMap();
-  drawCut(element("x-cut"), x, zeroX, ix => valueAt(gridIndex(ix, zeroY)), "Δx (m)");
-  drawCut(element("y-cut"), y, zeroY, iy => valueAt(gridIndex(zeroX, iy)), "Δy (m)");
-  showProbe(zeroX, zeroY);
+  const range = limits(mapLimit());
+  const palette = part === 2 ? config.magnitudePalette : config.signedPalette;
+  element("gradient").style.background =
+    `linear-gradient(to right, ${palette.map(rgb => `rgb(${rgb.join(",")})`).join(",")})`;
+  element("minimum").textContent = number(range.low);
+  element("midpoint").textContent = number((range.low + range.high) / 2);
+  element("maximum").textContent = number(range.high);
+  const covarianceUnits = formatUnits(view.units[Number(first.value)], view.units[Number(second.value)]);
+  const units = view.measureUnits ? `${covarianceUnits} × ${view.measureUnits}` : covarianceUnits;
+  element("scale-label").textContent = `${isCovariance() ? "Covariance" : partLabels[part]} · ${units}`;
+  drawMap(range);
+
+  const {x, y} = layout;
+  // Put the frequency line cut first when angular frequency is on the map.
+  const verticalFirst = y.key === "omega_rad_per_s";
+  const horizontal = verticalFirst ? "y-cut" : "x-cut";
+  const vertical = verticalFirst ? "x-cut" : "y-cut";
+  element(`${horizontal}-heading`).textContent = `${x.label} cut · ${coordinate(y, cutY)}`;
+  element(`${vertical}-heading`).textContent = `${y.label} cut · ${coordinate(x, cutX)}`;
+  drawCut(element(horizontal), x.values, x, ix => valueAt(gridIndex(ix, cutY)));
+  drawCut(element(vertical), y.values.slice(yStart, yStop), y, i => valueAt(gridIndex(cutX, yStart + i)));
+  showProbe(cutX, cutY);
 }
 
-function setLag(index) {
-  slider.value = Math.max(0, Math.min(time.length - 1, index));
-  const label = `τ ${number(time[Number(slider.value)])} s`;
+function chooseFrequencyPeak() {
+  if (!pair || layout.y.key !== "omega_rad_per_s") return;
+  let peak = -Infinity;
+  cutY = layout.zeroY;
+  for (let iy = yStart; iy < yStop; ++iy) {
+    const magnitude = Math.abs(valueAt(gridIndex(cutX, iy)));
+    if (magnitude > peak) {
+      peak = magnitude;
+      cutY = iy;
+    }
+  }
+}
+
+function setSlice(index) {
+  const axis = layout.slice;
+  slider.value = Math.max(0, Math.min(axis.values.length - 1, index));
+  const label = coordinate(axis, Number(slider.value));
   element("lag-label").textContent = label;
   slider.setAttribute("aria-valuetext", label);
   element("previous").disabled = Number(slider.value) === 0;
-  element("next").disabled = Number(slider.value) === time.length - 1;
+  element("next").disabled = Number(slider.value) === axis.values.length - 1;
+  chooseFrequencyPeak();
   draw();
 }
 
-async function selectPair() {
-  const currentRequest = ++request;
+function setFrequencyRange() {
+  const bound = Number(element("frequency-range").value);
+  yStart = 0;
+  yStop = layout.ny;
+  if (Number.isFinite(bound)) {
+    while (layout.y.values[yStart] < -bound) ++yStart;
+    while (layout.y.values[yStop - 1] > bound) --yStop;
+  }
+  chooseFrequencyPeak();
+  draw();
+}
+
+function pause() {
+  if (timer !== null) clearInterval(timer);
+  timer = null;
+  element("play").textContent = "Play";
+}
+
+function makeLayout() {
+  pause();
+  const sliceIndex = Number(element("slice-axis").value);
+  const [yi, xi] = [0, 1, 2].filter(index => index !== sliceIndex);
+  const [slice, y, x] = [sliceIndex, yi, xi].map(index => view.axes[index]);
+  const shape = view.axes.map(axis => axis.values.length);
+  const strides = [shape[1] * shape[2], shape[2], 1];
+  layout = {
+    slice, y, x, nx: x.values.length, ny: y.values.length,
+    zeroX: nearestZero(x.values), zeroY: nearestZero(y.values),
+    sliceStride: strides[sliceIndex], yStride: strides[yi], xStride: strides[xi],
+    volume: shape[0] * strides[0],
+  };
+  raster.width = layout.nx;
+  raster.height = layout.ny;
+  pixels = rasterContext.createImageData(layout.nx, layout.ny);
+  const hasFrequency = y.key === "omega_rad_per_s";
+  const positive = hasFrequency && x.key === "k_x_rad_per_m" ? x.values.findIndex(value => value > 0) : -1;
+  cutX = positive >= 0 ? positive : layout.zeroX;
+  cutY = layout.zeroY;
+  element("map-heading").textContent = `${x.symbol} × ${y.symbol}`;
+  map.setAttribute("aria-label", `${view.title} by ${x.label.toLowerCase()} and ${y.label.toLowerCase()}`);
+  element("cut-label").textContent = `Cut at ${x.symbol}`;
+  const cut = element("cut-position");
+  cut.replaceChildren(...x.values.map((value, index) => new Option(`${number(value)} ${x.unit}`, index)));
+  cut.value = String(cutX);
+
+  const frequency = element("frequency-range");
+  element("frequency-label").hidden = !hasFrequency;
+  frequency.replaceChildren(new Option("Full", "full"));
+  frequency.value = "full";
+  if (hasFrequency) {
+    for (const bound of [2, 1, 0.5]) {
+      if (y.values.some(value => Math.abs(value) > bound)
+          && y.values.some(value => 0 < Math.abs(value) && Math.abs(value) <= bound)) {
+        frequency.add(new Option(`±${bound} rad/s`, String(bound)));
+        if (bound === 2) frequency.value = String(bound);
+      }
+    }
+  }
+  slider.max = slice.values.length - 1;
+  slider.disabled = slice.values.length === 1;
+  slider.setAttribute("aria-label", slice.label);
+  element("play").disabled = slice.values.length === 1;
+  slider.value = nearestZero(slice.values);
+  setFrequencyRange();
+  setSlice(Number(slider.value));
+}
+
+async function loadPair() {
+  const current = ++request;
   const a = Number(first.value);
   const b = Number(second.value);
-  const source = element(`pair-${a}-${b}`);
+  const source = element(`pair-${viewIndex}-${a}-${b}`);
   pair = null;
   document.querySelector(".plots").style.visibility = "hidden";
-  element("status").textContent = "Loading field pair…";
+  const status = element("status");
+  status.textContent = "Loading field pair…";
+  element("imaginary-residual").hidden = true;
   try {
-    const binary = atob(source.textContent);
-    const bytes = Uint8Array.from(binary, character => character.charCodeAt(0));
+    const bytes = Uint8Array.from(atob(source.textContent), character => character.charCodeAt(0));
     const stream = new Blob([bytes]).stream().pipeThrough(new DecompressionStream("gzip"));
     const buffer = await new Response(stream).arrayBuffer();
-    if (currentRequest !== request) return;
-    if (buffer.byteLength !== valuesPerPair * 16) throw new Error("unexpected data size");
-    pair = {data: new DataView(buffer), limit: Number(source.dataset.limit)};
-    const limit = pair.limit || 1;
-    element("minimum").textContent = number(-limit);
-    element("maximum").textContent = number(limit);
-    element("scale-label").textContent = `Covariance · ${formatUnits(units[a], units[b])}`;
-    element("status").textContent = "";
+    if (current !== request) return;
+    if (buffer.byteLength !== layout.volume * 16) throw new Error("unexpected data size");
+    pair = {data: new DataView(buffer), limits: source.dataset.limits.split(",").map(Number)};
+
+    if (view.mode === "space_time_spectral_density" && a === b) {
+      const [real, imaginary] = pair.limits;
+      const ratio = real > 0 ? imaginary / real : imaginary > 0 ? Infinity : 0;
+      const diagnostic = element("imaginary-residual");
+      diagnostic.textContent = `Max |Im S| ${number(imaginary)} · Relative to max |Re S| ${number(ratio)}`;
+      diagnostic.style.color = ratio > 1e-10 ? "#9a3412" : "";
+      diagnostic.hidden = false;
+    }
+    status.textContent = source.dataset.available === "0" ? "This field pair is undefined in the selected archive." : "";
     document.querySelector(".plots").style.visibility = "visible";
+    chooseFrequencyPeak();
     draw();
   } catch (error) {
-    if (currentRequest === request) element("status").textContent = `Unable to load field pair (${error.message}).`;
+    if (current === request) status.textContent = `Unable to load field pair (${error.message}).`;
   }
 }
 
-element("source").textContent = [config.runName, config.archiveName].filter(Boolean).join(" · ");
-element("gradient").style.background = `linear-gradient(to right, ${palette.map(rgb => `rgb(${rgb.join(",")})`).join(",")})`;
-for (const control of [first, second]) {
-  for (const [index, name] of components.entries()) {
-    const option = new Option(labels[name] || name, index);
-    control.add(option);
+function chooseView() {
+  const savedComponents = [first, second].map(control => view?.components[Number(control.value)]);
+  viewIndex = Number(element("view").value);
+  view = config.views[viewIndex];
+  pair = null;
+  const parts = element("part");
+  if (isCovariance()) parts.value = "0";
+  part = Number(parts.value);
+  element("part-label").hidden = isCovariance();
+  element("source").textContent = [
+    view.title, view.runName, view.archiveName, view.estimator, view.timeExponent,
+  ].filter(Boolean).join(" · ");
+  for (const [index, control] of [first, second].entries()) {
+    control.replaceChildren(...view.components.map((name, i) => new Option(labels[name] || name, i)));
+    const selected = view.components.indexOf(savedComponents[index]);
+    const density = Math.max(0, view.components.indexOf("rho_per_m2"));
+    control.value = String(selected >= 0 ? selected : density);
   }
-  control.value = String(Math.max(0, components.indexOf("rho_per_m2")));
-  control.addEventListener("change", selectPair);
+  const sliceAxis = element("slice-axis");
+  sliceAxis.replaceChildren(...view.axes.map((axis, i) => new Option(axisLabel(axis), i)));
+  sliceAxis.value = String(view.defaultSliceAxis);
+  makeLayout();
+  return loadPair();
 }
-slider.max = time.length - 1;
-slider.disabled = time.length === 1;
-slider.addEventListener("input", () => setLag(Number(slider.value)));
-element("previous").onclick = () => setLag(Number(slider.value) - 1);
-element("next").onclick = () => setLag(Number(slider.value) + 1);
-element("play").disabled = time.length === 1;
-element("play").onclick = () => {
-  if (timer === null) {
-    timer = setInterval(() => setLag((Number(slider.value) + 1) % time.length), 160);
-  } else {
-    clearInterval(timer);
-    timer = null;
-  }
-  element("play").textContent = timer === null ? "Play" : "Pause";
-};
-map.addEventListener("pointermove", event => {
-  if (!pair || !mapBounds) return;
+
+function mapCell(event) {
+  if (!pair || !mapBounds) return null;
   const rect = map.getBoundingClientRect();
   const {left, top, cellWidth, cellHeight} = mapBounds;
   const ix = Math.floor((event.clientX - rect.left - left) / cellWidth);
-  const iy = y.length - 1 - Math.floor((event.clientY - rect.top - top) / cellHeight);
-  if (ix >= 0 && ix < x.length && iy >= 0 && iy < y.length) showProbe(ix, iy);
+  const iy = yStop - 1 - Math.floor((event.clientY - rect.top - top) / cellHeight);
+  return ix >= 0 && ix < layout.nx && iy >= yStart && iy < yStop ? [ix, iy] : null;
+}
+
+const viewSelect = element("view");
+config.views.forEach((dataset, index) => viewSelect.add(new Option(`${dataset.title} · ${dataset.archiveName}`, index)));
+viewSelect.value = "0";
+element("view-label").hidden = config.views.length === 1;
+viewSelect.addEventListener("change", chooseView);
+first.addEventListener("change", loadPair);
+second.addEventListener("change", loadPair);
+element("slice-axis").addEventListener("change", makeLayout);
+element("part").addEventListener("change", () => {
+  part = Number(element("part").value);
+  chooseFrequencyPeak();
+  draw();
+});
+element("cut-position").addEventListener("change", () => {
+  cutX = Number(element("cut-position").value);
+  chooseFrequencyPeak();
+  draw();
+});
+element("frequency-range").addEventListener("change", setFrequencyRange);
+element("map-scale").addEventListener("change", draw);
+slider.addEventListener("input", () => setSlice(Number(slider.value)));
+element("previous").onclick = () => setSlice(Number(slider.value) - 1);
+element("next").onclick = () => setSlice(Number(slider.value) + 1);
+element("play").onclick = () => {
+  if (timer !== null) {
+    pause();
+  } else {
+    timer = setInterval(() => setSlice((Number(slider.value) + 1) % layout.slice.values.length), 160);
+    element("play").textContent = "Pause";
+  }
+};
+map.addEventListener("pointermove", event => {
+  const cell = mapCell(event);
+  if (cell) showProbe(...cell);
 });
 map.addEventListener("pointerleave", () => {
-  if (pair) showProbe(zeroX, zeroY);
+  if (pair) showProbe(cutX, cutY);
+});
+map.addEventListener("click", event => {
+  const cell = mapCell(event);
+  if (!cell) return;
+  [cutX, cutY] = cell;
+  element("cut-position").value = String(cutX);
+  draw();
 });
 window.addEventListener("resize", draw);
-setLag(time.reduce((nearest, lag, index) => Math.abs(lag) < Math.abs(time[nearest]) ? index : nearest, 0));
-selectPair();
+chooseView();
 </script>
 </body>
 </html>
